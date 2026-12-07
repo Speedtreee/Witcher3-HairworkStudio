@@ -48,8 +48,9 @@ What it does (nothing is installed; output = build\desktop_studio\<cfg>\export\)
      guides are all tied leave the simulated fur and go to a second fur <comp>_tied.redfur with
      physicalMaterials.simulation.simulate = 0 (same look, maps and bones; "look" values on that fur only), as the
      pipeline's studio_geo.frozen_fur does. Faces that join tied and loose guides stay in the simulated fur (logged).
-     "skin" blends tied guides onto a bone by name (the bun bob): a bone the fur does not have is appended to the tied
-     fur's bone table from the vanilla hair card mesh's own skeleton (its dangle bones), like hairpipe.pin_setup. Every
+     "skin" blends tied guides onto a bone by name (the bun bob; entries on the same guide share one weight budget,
+     2026-12-08): a bone the fur does not have is appended to the tied fur's bone table from the vanilla hair card mesh's
+     own skeleton (its dangle bones, checked against the card mesh's .w3dyng), like hairpipe.pin_setup. Every
      w2ent of the mod gets a second fur component <comp>_tied (template.add_fur_component) with an empty card fallback
      mesh (buffers0.bundle). No "tied" key = nothing of this runs and the export is as before.
 """
@@ -305,6 +306,22 @@ def add_bones(doc, ch, names, mesh_rel, log):
     if miss:
         raise SystemExit('tied skin: bone(s) %s are neither in the fur nor in the hair mesh %s (its bones: %s)'
                          % (', '.join(miss), mesh_rel, ', '.join(mb['names'])))
+    # 2026-12-08 (as the in-game tested Ciri / Triss bun builds check it, Studio issue 2): the bone must be a node of the
+    # hair's dangle rig (<card mesh>.w3dyng), the skeleton the fur component follows in game.
+    from cr2w_reader import CR2WFile
+    dy_rel = mesh_rel[:-len('.w2mesh')] + '.w3dyng'
+    dy = CR2WFile(G.get(dy_rel)).tree()[0] if G.exists(dy_rel) else None
+    if dy is None:
+        log('tied skin: note: no dangle rig %s found to check %s against' % (dy_rel, ', '.join(new)))
+    else:
+        off = [n for n in new if n not in dy['nodeNames']]
+        if off:
+            raise SystemExit('tied skin: bone(s) %s are in the hair mesh but not in its dangle rig %s: nothing would move '
+                             'them in game' % (', '.join(off), dy_rel))
+        odd = {n: dy['nodeParents'][dy['nodeNames'].index(n)] for n in new}
+        odd = {n: p for n, p in odd.items() if p != 'head'}
+        if odd:
+            log('tied skin: note: dangle parent(s) %s are not head; the fur parents the bone(s) to bone 0' % odd)
 
     def app(key, items, count_key=None):
         pr = ch.get(key)
@@ -326,31 +343,40 @@ def add_bones(doc, ch, names, mesh_rel, log):
 
 
 def skin_tied(tied, skin, bone_ix, log):
-    """blend the masked tied guides onto a bone: existing weights x (1 - w), the bone gets w (4 influences per guide;
-    when all four are in use the smallest one is replaced and the rest renormalised)."""
+    """blend the masked tied guides onto bones. All entries that cover a guide share ONE budget: existing weights x
+    (1 - sum of their w), each bone gets its own w (2026-12-08: a bun on two dangle bones, as on Triss, is
+    head 1 - w / bone A w/2 / bone B w/2; applied one after the other the second entry would shrink the first).
+    One entry = existing x (1 - w), the bone gets w, as before. A sum above 1 is refused. 4 influences per guide: a new
+    bone takes a free slot, else the smallest existing one; the rest is renormalised."""
     src = tied['_src']
-    for e in skin or []:
-        m = e.get('mask') or []
-        b, w = bone_ix[e['bone']], float(e['w'])
-        cnt = 0
-        for j, i in enumerate(src):
-            if i >= len(m) or not m[i]:
-                continue
-            bi, bw = [int(x) for x in tied['bone_idx'][j]], [float(x) * (1.0 - w) for x in tied['bone_w'][j]]
-            if b in bi:
-                k = bi.index(b)
-            else:
-                free = [q for q in range(4) if bw[q] <= 0.0]
-                k = free[0] if free else int(np.argmin(bw))
-                bw[k] = 0.0
-                bi[k] = b
+    ents = [(e['bone'], bone_ix[e['bone']], float(e['w']), e.get('mask') or []) for e in (skin or [])]
+    cnt = [0] * len(ents)
+    srcset = set(src)
+    for j, i in enumerate(src):
+        es = [(q, b, w) for q, (_, b, w, m) in enumerate(ents) if i < len(m) and m[i]]
+        if not es:
+            continue
+        tot = sum(w for _, _, w in es)
+        if tot > 1.0 + 1e-6:
+            raise SystemExit('tied skin: guide %d is weighted %.3f in all to %s (more than 1)'
+                             % (i, tot, ', '.join(ents[q][0] for q, _, _ in es)))
+        bi, bw = [int(x) for x in tied['bone_idx'][j]], [float(x) * (1.0 - tot) for x in tied['bone_w'][j]]
+        fixed = set()
+        for q, b, w in es:
+            k = next((s for s in range(4) if bi[s] == b and (bw[s] > 0.0 or s in fixed)), None)
+            if k is None:
+                free = [s for s in range(4) if s not in fixed and bw[s] <= 0.0]
+                k = free[0] if free else min((s for s in range(4) if s not in fixed), key=lambda s: bw[s])
+                bw[k], bi[k] = 0.0, b
             bw[k] += w
-            t = sum(bw)
-            tied['bone_idx'][j] = bi
-            tied['bone_w'][j] = [x / t for x in bw] if t > 0 else bw
-            cnt += 1
-        skipped = sum(1 for i, v in enumerate(m) if v and i not in set(src))
-        log('tied skin: %d guides weighted %.2f to %s%s' % (cnt, w, e['bone'],
+            fixed.add(k)
+            cnt[q] += 1
+        t = sum(bw)
+        tied['bone_idx'][j] = bi
+        tied['bone_w'][j] = [x / t for x in bw] if t > 0 else bw
+    for q, (name, _, w, m) in enumerate(ents):
+        skipped = sum(1 for i, v in enumerate(m) if v and i not in srcset)
+        log('tied skin: %d guides weighted %.3f to %s%s' % (cnt[q], w, name,
             '; %d masked guides are not in the tied fur (ignored)' % skipped if skipped else ''))
 
 
