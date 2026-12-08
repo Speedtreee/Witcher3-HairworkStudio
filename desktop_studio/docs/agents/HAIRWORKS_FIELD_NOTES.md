@@ -34,7 +34,7 @@ The Studio is the only fast feedback loop, so know where it differs from the gam
 | Thin strands | Loose hair comes out 2-3 times thicker and denser | Never judge width or coverage in the Studio. Calibrate on an in-game frame |
 | No dangle rig | Dangle bones move skinned hair | Bun bob cannot be previewed |
 | Colour tint weak, neutral | The path tracer is warmer and strengthens a tint | Calibrate colour maps on screenshots (section 9) |
-| `inertiaLimit` not simulated | Used by the game | Keep the vanilla 0.15 |
+| `inertiaLimit` is passed to the HairWorks runtime like the other values, but we saw no effect of it in the preview | Used by the game | Keep the vanilla 0.15 |
 | Applies the fur's density texture | Same | An inherited density texture thins a re-traced groom at random (section 11) |
 
 Two things the Studio gets RIGHT and you should trust: the settled shape under gravity (what hangs straight in the Studio hangs straight in game), and guide / collider geometry.
@@ -224,7 +224,7 @@ HDR screenshots (16-bit PQ PNG) must be tone-mapped before measuring or publishi
 
 **Colliders**
 
-- Only on bones of the rig the fur is skinned to (the hair's dangle rig). Some rigs have only the head and the dangle chains: then there is no torso collision at all.
+- Our builds put them only on bones of the hair's dangle rig, the rig the fur is skinned to. Some rigs have only the head and the dangle chains: then we had no torso collision at all. Not verified as a general rule: the All In One furs carry `l_shoulder` / `r_shoulder`, which are not nodes of e.g. Ciri's dangle rig, and whether colliders on such bones act in game has not been checked by either side.
 - Fit them to the actual head. A head-replacer mod moved the skin 20-28 mm away from inherited ear spheres, which pushed tied hair.
 - Check the distance of the skin to the collider union, not only "hair inside body" counts: hair resting in a groove between two spheres sits on a collider and still lies centimetres under the skin (neck-to-shoulder groove, nape strip).
 - When the capsule budget is full, re-link existing spheres instead of adding new ones.
